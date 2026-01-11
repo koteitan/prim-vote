@@ -220,7 +220,7 @@ function drawDiagram() {
     votingCostValue.textContent = votingCost.toFixed(1);
     losingCostValue.textContent = losingCost.toFixed(1);
 
-    statusEl.textContent = 'Calculating...';
+    statusEl.textContent = '計算中...';
 
     // Use requestAnimationFrame for smoother updates
     requestAnimationFrame(() => {
@@ -261,7 +261,7 @@ function drawDiagram() {
         drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, repellerPoints);
 
         const elapsed = (performance.now() - startTime).toFixed(0);
-        statusEl.textContent = `Done in ${elapsed}ms. Attractor: ${attractorPoints.length} pts, Repeller: ${repellerPoints.length} pts`;
+        statusEl.textContent = `完了 (${elapsed}ms). アトラクター: ${attractorPoints.length}点, リペラー: ${repellerPoints.length}点`;
     });
 }
 
@@ -314,7 +314,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         const x = margin.left + graphWidth * (n / maxN);
         ctx.fillText(n.toString(), x, canvas.height - margin.bottom + 20);
     }
-    ctx.fillText('N (Total Population)', canvas.width / 2, canvas.height - 10);
+    ctx.fillText('N (総人口)', canvas.width / 2, canvas.height - 10);
 
     // Y-axis labels
     ctx.textAlign = 'right';
@@ -328,7 +328,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
     ctx.translate(15, canvas.height / 2);
     ctx.rotate(-Math.PI / 2);
     ctx.textAlign = 'center';
-    ctx.fillText('Equilibrium p*_B', 0, 0);
+    ctx.fillText('均衡点 p*_B', 0, 0);
     ctx.restore();
 
     // Draw bifurcation line
@@ -346,7 +346,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         ctx.fillStyle = '#aaa';
         ctx.font = 'bold 12px sans-serif';
         ctx.textAlign = 'center';
-        ctx.fillText(`Bifurcation (N=${bifPoint})`, bifX, margin.top - 10);
+        ctx.fillText(`分岐点 (N=${bifPoint})`, bifX, margin.top - 10);
     }
 
     // Helper to draw equilibrium line
@@ -387,7 +387,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
     ctx.font = 'bold 16px sans-serif';
     ctx.textAlign = 'center';
     ctx.fillText(
-        `Bifurcation Diagram (R=${(R * 100).toFixed(1)}%, c=${votingCost.toFixed(1)}, L=${losingCost.toFixed(1)})`,
+        `分岐図 (R=${(R * 100).toFixed(1)}%, c=${votingCost.toFixed(1)}, L=${losingCost.toFixed(1)})`,
         canvas.width / 2, 25
     );
 }
