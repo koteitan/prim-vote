@@ -1,135 +1,136 @@
-// Primitive Voting Simulation - Bifurcation Diagram
+// Primitive Voting Simulation - Bifurcation Diagram (Optimized)
 
-// Memoized binomial coefficient calculation
-const binomCache = new Map();
+// Precomputed log factorials for binomial calculation
+let logFactorials = null;
 
-function binomCoeff(n, k) {
-    if (k < 0 || k > n) return 0;
-    if (k === 0 || k === n) return 1;
-
-    const key = `${n},${k}`;
-    if (binomCache.has(key)) return binomCache.get(key);
-
-    // Use symmetry for efficiency
-    if (k > n - k) k = n - k;
-
-    let result = 1;
-    for (let i = 0; i < k; i++) {
-        result = result * (n - i) / (i + 1);
+function initLogFactorials(maxN) {
+    if (logFactorials && logFactorials.length > maxN) return;
+    logFactorials = new Float64Array(maxN + 1);
+    logFactorials[0] = 0;
+    for (let i = 1; i <= maxN; i++) {
+        logFactorials[i] = logFactorials[i - 1] + Math.log(i);
     }
-
-    binomCache.set(key, result);
-    return result;
 }
 
-// Binomial PMF
+// Fast binomial PMF using precomputed log factorials
 function binomPMF(n, k, p) {
     if (k < 0 || k > n) return 0;
     if (p === 0) return k === 0 ? 1 : 0;
     if (p === 1) return k === n ? 1 : 0;
 
-    const coeff = binomCoeff(n, k);
+    const logCoeff = logFactorials[n] - logFactorials[k] - logFactorials[n - k];
+    const logProb = logCoeff + k * Math.log(p) + (n - k) * Math.log(1 - p);
+    return Math.exp(logProb);
+}
 
-    // Use log for numerical stability with large n
-    if (n > 100) {
-        const logProb = Math.log(coeff) + k * Math.log(p) + (n - k) * Math.log(1 - p);
-        return Math.exp(logProb);
+// Precompute binomial PMF array for given n, p
+function precomputePMF(n, p) {
+    const pmf = new Float64Array(n + 1);
+    for (let k = 0; k <= n; k++) {
+        pmf[k] = binomPMF(n, k, p);
     }
-
-    return coeff * Math.pow(p, k) * Math.pow(1 - p, n - k);
+    return pmf;
 }
 
 // Calculate E[vote] - E[abstain] for a B supporter
-// nA: number of A supporters
-// nB: number of B supporters
-// pA: voting probability of A (assume 1.0)
-// pB: voting probability of B
-// votingCost: cost of voting (negative, e.g., -1)
-// losingCost: cost of losing (negative, e.g., -10)
-function diffB(nA, nB, pA, pB, votingCost, losingCost) {
+// OPTIMIZED: When pA = 1.0, all A supporters vote, so X = nA deterministically
+function diffB_fast(nA, nB, pB, votingCost, losingCost) {
+    // Since pA = 1.0, A派 votes = nA (deterministic)
+    const x = nA;
+
+    // Other B votes: Y ~ Binomial(nB-1, pB)
+    const pmfY = precomputePMF(nB - 1, pB);
+
     let Evote = votingCost;
     let Eabstain = 0;
 
-    // A votes: all nA people vote with probability pA
-    // Other B votes: nB-1 people vote with probability pB
+    for (let y = 0; y < nB; y++) {
+        const py = pmfY[y];
+        if (py < 1e-15) continue;
 
-    for (let x = 0; x <= nA; x++) {
-        const px = binomPMF(nA, x, pA);
-        if (px < 1e-15) continue;
+        // If I vote: y+1 votes for B vs x votes for A
+        if (y + 1 < x) {
+            Evote += losingCost * py;
+        }
 
-        for (let y = 0; y < nB; y++) {
-            const py = binomPMF(nB - 1, y, pB);
-            if (py < 1e-15) continue;
-
-            const prob = px * py;
-
-            // If I vote: y+1 votes for B vs x votes for A
-            // Lose if y+1 < x
-            if (y + 1 < x) {
-                Evote += losingCost * prob;
-            }
-
-            // If I abstain: y votes for B vs x votes for A
-            // Lose if y < x
-            if (y < x) {
-                Eabstain += losingCost * prob;
-            }
+        // If I abstain: y votes for B vs x votes for A
+        if (y < x) {
+            Eabstain += losingCost * py;
         }
     }
 
     return Evote - Eabstain;
 }
 
-// Find max(E[vote] - E[abstain]) over p_B in [0.1, 0.9]
-function findMaxDiff(nA, nB, pA, votingCost, losingCost) {
-    let maxVal = -Infinity;
-    let bestP = 0.5;
+// Vectorized diff calculation for multiple p values
+function diffB_vectorized(nA, nB, pValues, votingCost, losingCost) {
+    const x = nA;
+    const results = new Float64Array(pValues.length);
 
-    // Coarse search
-    for (let p = 0.1; p <= 0.9; p += 0.02) {
-        const d = diffB(nA, nB, pA, p, votingCost, losingCost);
-        if (d > maxVal) {
-            maxVal = d;
-            bestP = p;
+    for (let i = 0; i < pValues.length; i++) {
+        const pB = pValues[i];
+        const pmfY = precomputePMF(nB - 1, pB);
+
+        let Evote = votingCost;
+        let Eabstain = 0;
+
+        for (let y = 0; y < nB; y++) {
+            const py = pmfY[y];
+            if (py < 1e-15) continue;
+
+            if (y + 1 < x) Evote += losingCost * py;
+            if (y < x) Eabstain += losingCost * py;
         }
+
+        results[i] = Evote - Eabstain;
     }
 
-    // Fine search around best
-    for (let p = Math.max(0.05, bestP - 0.05); p <= Math.min(0.95, bestP + 0.05); p += 0.005) {
-        const d = diffB(nA, nB, pA, p, votingCost, losingCost);
-        if (d > maxVal) {
-            maxVal = d;
-            bestP = p;
+    return results;
+}
+
+// Find max(E[vote] - E[abstain]) and check if equilibrium exists
+function findMaxDiff_fast(nA, nB, votingCost, losingCost) {
+    // Sample at multiple p values
+    const pValues = [];
+    for (let p = 0.1; p <= 0.9; p += 0.01) {
+        pValues.push(p);
+    }
+
+    const diffs = diffB_vectorized(nA, nB, pValues, votingCost, losingCost);
+
+    let maxVal = -Infinity;
+    let bestP = 0.5;
+    for (let i = 0; i < diffs.length; i++) {
+        if (diffs[i] > maxVal) {
+            maxVal = diffs[i];
+            bestP = pValues[i];
         }
     }
 
     return { maxVal, bestP };
 }
 
-// Find bifurcation point: largest N where equilibrium exists
+// Find bifurcation point using binary search
 function findBifurcationPoint(R, votingCost, losingCost) {
-    // Binary search for bifurcation point
     let lo = 2;
     let hi = 1000;
 
-    // First check if equilibrium exists at lo
+    // Check if equilibrium exists at lo
     {
         const nA = Math.max(1, Math.round(lo * R));
         const nB = Math.max(1, Math.round(lo * (1 - R)));
-        const { maxVal } = findMaxDiff(nA, nB, 1.0, votingCost, losingCost);
-        if (maxVal < 0) {
-            return 2; // No equilibrium even at N=2
-        }
+        initLogFactorials(nB);
+        const { maxVal } = findMaxDiff_fast(nA, nB, votingCost, losingCost);
+        if (maxVal < 0) return 2;
     }
 
     // Check if equilibrium still exists at hi
     {
         const nA = Math.max(1, Math.round(hi * R));
         const nB = Math.max(1, Math.round(hi * (1 - R)));
-        const { maxVal } = findMaxDiff(nA, nB, 1.0, votingCost, losingCost);
-        if (maxVal >= 0) {
-            return hi; // Equilibrium exists even at N=1000
-        }
+        initLogFactorials(nB);
+        const { maxVal } = findMaxDiff_fast(nA, nB, votingCost, losingCost);
+        if (maxVal >= 0) return hi;
     }
 
     // Binary search
@@ -137,7 +138,8 @@ function findBifurcationPoint(R, votingCost, losingCost) {
         const mid = Math.floor((lo + hi) / 2);
         const nA = Math.max(1, Math.round(mid * R));
         const nB = Math.max(1, Math.round(mid * (1 - R)));
-        const { maxVal } = findMaxDiff(nA, nB, 1.0, votingCost, losingCost);
+        initLogFactorials(nB);
+        const { maxVal } = findMaxDiff_fast(nA, nB, votingCost, losingCost);
 
         if (maxVal >= 0) {
             lo = mid;
@@ -149,49 +151,32 @@ function findBifurcationPoint(R, votingCost, losingCost) {
     return lo;
 }
 
-// Find equilibrium p_B values (where E[vote] - E[abstain] = 0)
-function findEquilibria(nA, nB, pA, votingCost, losingCost) {
+// Find equilibrium p_B values using vectorized approach
+function findEquilibria_fast(nA, nB, votingCost, losingCost) {
     const equilibria = [];
-    const step = 0.01;
+    const step = 0.005;
 
     // Sample the difference function
-    const samples = [];
-    for (let p = 0.01; p <= 0.99; p += step) {
-        samples.push({ p, diff: diffB(nA, nB, pA, p, votingCost, losingCost) });
+    const pValues = [];
+    for (let p = step; p <= 1 - step; p += step) {
+        pValues.push(p);
     }
 
+    const diffs = diffB_vectorized(nA, nB, pValues, votingCost, losingCost);
+
     // Find zero crossings
-    for (let i = 1; i < samples.length; i++) {
-        const prev = samples[i - 1];
-        const curr = samples[i];
+    for (let i = 1; i < diffs.length; i++) {
+        const prevDiff = diffs[i - 1];
+        const currDiff = diffs[i];
 
-        if (prev.diff * curr.diff < 0) {
-            // Binary search for exact crossing
-            let lo = prev.p;
-            let hi = curr.p;
-            let loDiff = prev.diff;
+        if (prevDiff * currDiff < 0) {
+            // Linear interpolation for crossing point
+            const prevP = pValues[i - 1];
+            const currP = pValues[i];
+            const eq = prevP + (currP - prevP) * (-prevDiff) / (currDiff - prevDiff);
 
-            for (let j = 0; j < 20; j++) {
-                const mid = (lo + hi) / 2;
-                const midDiff = diffB(nA, nB, pA, mid, votingCost, losingCost);
-
-                if (loDiff * midDiff < 0) {
-                    hi = mid;
-                } else {
-                    lo = mid;
-                    loDiff = midDiff;
-                }
-            }
-
-            const eq = (lo + hi) / 2;
-
-            // Determine stability by checking slope
-            // If slope at crossing is negative: stable (attractor)
-            // If slope at crossing is positive: unstable (repeller)
-            const eps = 0.005;
-            const d1 = diffB(nA, nB, pA, eq - eps, votingCost, losingCost);
-            const d2 = diffB(nA, nB, pA, eq + eps, votingCost, losingCost);
-            const slope = (d2 - d1) / (2 * eps);
+            // Stability: negative slope = attractor
+            const slope = (currDiff - prevDiff) / (currP - prevP);
             const isAttractor = slope < 0;
 
             equilibria.push({ p: eq, isAttractor });
@@ -222,8 +207,10 @@ const margin = { top: 40, right: 40, bottom: 60, left: 70 };
 const graphWidth = canvas.width - margin.left - margin.right;
 const graphHeight = canvas.height - margin.top - margin.bottom;
 
-// Draw the bifurcation diagram
+// Main drawing function
 function drawDiagram() {
+    const startTime = performance.now();
+
     const R = parseInt(rateASlider.value) / 1000;
     const votingCost = parseInt(votingCostSlider.value) / 10;
     const losingCost = parseInt(losingCostSlider.value) / 10;
@@ -233,11 +220,12 @@ function drawDiagram() {
     votingCostValue.textContent = votingCost.toFixed(1);
     losingCostValue.textContent = losingCost.toFixed(1);
 
-    statusEl.textContent = 'Step 1: Finding bifurcation point...';
+    statusEl.textContent = 'Calculating...';
 
-    // Use setTimeout to allow UI update
-    setTimeout(() => {
-        binomCache.clear();
+    // Use requestAnimationFrame for smoother updates
+    requestAnimationFrame(() => {
+        // Initialize log factorials for max expected nB
+        initLogFactorials(2000);
 
         // Step 1: Find bifurcation point
         const bifPoint = findBifurcationPoint(R, votingCost, losingCost);
@@ -248,40 +236,33 @@ function drawDiagram() {
         bifurcationPointEl.textContent = `N = ${bifPoint}`;
         bifurcationInfoEl.textContent = `A = ${bifA}, B = ${bifB}`;
 
-        statusEl.textContent = 'Step 2: Calculating equilibria...';
+        // Step 2: Collect equilibrium data
+        const attractorPoints = [];
+        const repellerPoints = [];
 
-        setTimeout(() => {
-            // Step 2: Collect equilibrium data for all N up to bifurcation point
-            const attractorPoints = [];
-            const repellerPoints = [];
+        for (let N = 3; N <= maxN; N++) {
+            const nA = Math.max(1, Math.round(N * R));
+            const nB = Math.max(1, Math.round(N * (1 - R)));
 
-            for (let N = 3; N <= maxN; N++) {
-                const nA = Math.max(1, Math.round(N * R));
-                const nB = Math.max(1, Math.round(N * (1 - R)));
+            if (nA < 1 || nB < 2) continue;
 
-                if (nA < 1 || nB < 2) continue;
+            const equilibria = findEquilibria_fast(nA, nB, votingCost, losingCost);
 
-                const equilibria = findEquilibria(nA, nB, 1.0, votingCost, losingCost);
-
-                for (const eq of equilibria) {
-                    if (eq.isAttractor) {
-                        attractorPoints.push({ N, p: eq.p, nA, nB });
-                    } else {
-                        repellerPoints.push({ N, p: eq.p, nA, nB });
-                    }
+            for (const eq of equilibria) {
+                if (eq.isAttractor) {
+                    attractorPoints.push({ N, p: eq.p });
+                } else {
+                    repellerPoints.push({ N, p: eq.p });
                 }
             }
+        }
 
-            statusEl.textContent = 'Step 3: Drawing graph...';
+        // Step 3: Draw the graph
+        drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, repellerPoints);
 
-            setTimeout(() => {
-                // Step 3: Draw the graph
-                drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, repellerPoints);
-
-                statusEl.textContent = `Done. Attractor: ${attractorPoints.length} pts, Repeller: ${repellerPoints.length} pts, Bifurcation at N=${bifPoint}`;
-            }, 10);
-        }, 10);
-    }, 10);
+        const elapsed = (performance.now() - startTime).toFixed(0);
+        statusEl.textContent = `Done in ${elapsed}ms. Attractor: ${attractorPoints.length} pts, Repeller: ${repellerPoints.length} pts`;
+    });
 }
 
 function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, repellerPoints) {
@@ -302,7 +283,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
     ctx.strokeStyle = '#222';
     ctx.setLineDash([2, 4]);
 
-    // Horizontal grid lines (p_B axis: 0-100%)
+    // Horizontal grid lines
     for (let p = 0; p <= 100; p += 20) {
         const y = margin.top + graphHeight * (1 - p / 100);
         ctx.beginPath();
@@ -311,7 +292,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         ctx.stroke();
     }
 
-    // Vertical grid lines (N axis)
+    // Vertical grid lines
     const nStep = Math.max(1, Math.ceil(maxN / 10));
     for (let n = 0; n <= maxN; n += nStep) {
         const x = margin.left + graphWidth * (n / maxN);
@@ -342,7 +323,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         ctx.fillText(p + '%', margin.left - 10, y + 5);
     }
 
-    // Y-axis title (rotated)
+    // Y-axis title
     ctx.save();
     ctx.translate(15, canvas.height / 2);
     ctx.rotate(-Math.PI / 2);
@@ -350,7 +331,7 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
     ctx.fillText('Equilibrium p*_B', 0, 0);
     ctx.restore();
 
-    // Draw bifurcation point line
+    // Draw bifurcation line
     if (bifPoint <= maxN) {
         const bifX = margin.left + graphWidth * (bifPoint / maxN);
         ctx.strokeStyle = '#888';
@@ -368,21 +349,15 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         ctx.fillText(`Bifurcation (N=${bifPoint})`, bifX, margin.top - 10);
     }
 
-    // Helper function to draw equilibrium line
+    // Helper to draw equilibrium line
     function drawEquilibriumLine(points, color, isDotted) {
         if (points.length === 0) return;
 
-        // Sort by N
         points.sort((a, b) => a.N - b.N);
 
         ctx.strokeStyle = color;
         ctx.lineWidth = 3;
-
-        if (isDotted) {
-            ctx.setLineDash([8, 6]);
-        } else {
-            ctx.setLineDash([]);
-        }
+        ctx.setLineDash(isDotted ? [8, 6] : []);
 
         ctx.beginPath();
         let started = false;
@@ -399,22 +374,12 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
         }
         ctx.stroke();
         ctx.setLineDash([]);
-
-        // Draw points
-        ctx.fillStyle = color;
-        for (const pt of points) {
-            const x = margin.left + graphWidth * (pt.N / maxN);
-            const y = margin.top + graphHeight * (1 - pt.p);
-            ctx.beginPath();
-            ctx.arc(x, y, 3, 0, Math.PI * 2);
-            ctx.fill();
-        }
     }
 
-    // Draw attractor (red solid line)
+    // Draw attractor (red solid)
     drawEquilibriumLine(attractorPoints, '#ff4444', false);
 
-    // Draw repeller (blue dotted line)
+    // Draw repeller (blue dotted)
     drawEquilibriumLine(repellerPoints, '#4488ff', true);
 
     // Title
@@ -423,16 +388,15 @@ function drawGraph(R, votingCost, losingCost, maxN, bifPoint, attractorPoints, r
     ctx.textAlign = 'center';
     ctx.fillText(
         `Bifurcation Diagram (R=${(R * 100).toFixed(1)}%, c=${votingCost.toFixed(1)}, L=${losingCost.toFixed(1)})`,
-        canvas.width / 2,
-        25
+        canvas.width / 2, 25
     );
 }
 
-// Event listeners with debounce
+// Debounced event handler
 let debounceTimer;
 function debouncedDraw() {
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(drawDiagram, 100);
+    debounceTimer = setTimeout(drawDiagram, 50);
 }
 
 rateASlider.addEventListener('input', debouncedDraw);
